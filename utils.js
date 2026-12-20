@@ -18,6 +18,10 @@ const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 
 const LOCK_TIMEOUT_MS = 30000; // 等待 Script Lock 的上限（30 秒）
 
+// 聲請收件表格中要轉為智慧方塊的欄位（1-indexed）
+const EMAIL_COLUMN = 11;            // K: 電子郵件
+const APPLICATION_LINK_COLUMN = 12; // L: 聲請狀連結
+
 const DANGEROUS_PATTERN = /\.(exe|bat|cmd|sh|js|vbs|ps1|scr|jar|msi|com|dll|apk|html?)(\.|$)/i;
 
 /**
@@ -397,7 +401,7 @@ function insertNewRow(applicationType, subject, detail, applicant, application_l
             !!applicant.hideName,                            // H: 隱匿姓名
             sanitizeSpreadsheetInput(applicant.classId),     // I: 班級
             sanitizeSpreadsheetInput(applicant.studentId),   // J: 學號
-            sanitizeSpreadsheetInput(applicant.email),       // K: 電子郵件
+            sanitizeSpreadsheetInput(applicant.email),       // K: 電子郵件（將嘗試轉換為使用者智慧方塊）
             sanitizeSpreadsheetInput(application_link)       // L: 聲請狀連結（將嘗試轉換為 Google 雲端硬碟智慧方塊）
         ];
 
@@ -416,8 +420,16 @@ function insertNewRow(applicationType, subject, detail, applicant, application_l
         // 先送出暫存的寫入，避免之後的 Sheets API 智慧方塊被原始連結覆蓋，也讓下一個取得鎖的執行看到這一列
         SpreadsheetApp.flush();
 
+        const spreadsheetId = SPREADSHEET.getId();
+        const sheetId = SHEET.getSheetId();
+        // 兩個智慧方塊分開送出：batchUpdate 為全有或全無，避免其中一個失敗連帶另一個也無法轉換
+        if (applicant.email) {
+            insertSmartChip(spreadsheetId, sheetId, targetRow, EMAIL_COLUMN,
+                { personProperties: { email: applicant.email, displayFormat: "EMAIL" } }, "使用者");
+        }
         if (application_link) {
-            insertDriveSmartChip(SPREADSHEET.getId(), SHEET.getSheetId(), targetRow, newRow.length, application_link);
+            insertSmartChip(spreadsheetId, sheetId, targetRow, APPLICATION_LINK_COLUMN,
+                { richLinkProperties: { uri: application_link } }, "Drive 檔案");
         }
 
         return [`${getApplicationTypeTranslation(applicationType)}線上聲請（${getCurrentReign()}）`, caseId];
@@ -427,15 +439,16 @@ function insertNewRow(applicationType, subject, detail, applicant, application_l
 }
 
 /**
- * 以 Google Sheets API（v4 batchUpdate chipRuns）將儲存格轉為 Google 雲端硬碟檔案智慧方塊
- * 若 Sheets 進階服務未啟用或 API 發生錯誤，保留原先寫入的連結作為安全降級
+ * 以 Google Sheets API（v4 batchUpdate chipRuns）將儲存格轉為智慧方塊
+ * 若 Sheets 進階服務未啟用或 API 發生錯誤，保留原先寫入的值作為安全降級
  * @param {string} spreadsheetId 試算表 ID
  * @param {number} sheetId 工作表 ID
  * @param {number} row 儲存格列號（1-indexed）
  * @param {number} column 儲存格欄號（1-indexed）
- * @param {string} uri 雲端硬碟連結
+ * @param {Object} chip Sheets API 的 Chip 物件，如 { personProperties: {...} } 或 { richLinkProperties: {...} }
+ * @param {string} label 記錄錯誤時使用的智慧方塊名稱
  */
-function insertDriveSmartChip(spreadsheetId, sheetId, row, column, uri) {
+function insertSmartChip(spreadsheetId, sheetId, row, column, chip, label) {
     try {
         if (typeof Sheets === "undefined" || !Sheets.Spreadsheets) {
             return;
@@ -449,11 +462,7 @@ function insertDriveSmartChip(spreadsheetId, sheetId, row, column, uri) {
                             userEnteredValue: { stringValue: "@" },
                             chipRuns: [{
                                 startIndex: 0,
-                                chip: {
-                                    richLinkProperties: {
-                                        uri: uri
-                                    }
-                                }
+                                chip: chip
                             }]
                         }]
                     }],
@@ -469,7 +478,7 @@ function insertDriveSmartChip(spreadsheetId, sheetId, row, column, uri) {
             }]
         }, spreadsheetId);
     } catch (chipError) {
-        console.warn("Drive 檔案智慧方塊轉換失敗，已保留原始連結:", chipError);
+        console.warn(`${label}智慧方塊轉換失敗，已保留原始內容:`, chipError);
     }
 }
 
