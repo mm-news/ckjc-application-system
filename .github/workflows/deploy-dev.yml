@@ -3,12 +3,18 @@ permissions:
   contents: read
 
 on:
-  push:
-    branches: [dev-*]
+  pull_request:
+    types: [labeled, synchronize]
 
 jobs:
   deploy:
-    name: Deploy to GAS (Dev)
+    name: Deploy to GAS dev environment
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event.action == 'labeled' &&
+      github.event.label.name == 'needs testing') ||
+      (github.event.action == 'synchronize' &&
+      contains(github.event.pull_request.labels.*.name, 'needs testing')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -18,28 +24,30 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: npm
+          cache-dependency-path: ./package-lock.json
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Setup clasp credentials
+      - name: Setup clasp credentials for dev environment
         env:
           CLASPRC_JSON: ${{ secrets.DEV_CLASPRC_JSON }}
-          CLASP_JSON: ${{ secrets.DEV_CLASP_JSON }}
+          CLASP_JSON_DEV: ${{ secrets.DEV_CLASP_JSON }}
         run: |
           umask 077
           printf '%s' "$CLASPRC_JSON" > ~/.clasprc.json
-          printf '%s' "$CLASP_JSON" > .clasp.json
+          printf '%s' "$CLASP_JSON_DEV" > .clasp.json
 
-      - name: Push and deploy to GAS
+      - name: Push and deploy to GAS dev environment
         env:
-          DEPLOY_DESC_INPUT: ${{ github.event.head_commit.message }}
+          DEPLOY_DESC_INPUT: ${{ github.event.pull_request.title }}
           DEV_ID: ${{ secrets.DEV_ID }}
         run: |
           DEPLOY_DESC=$(printf '%s' "$DEPLOY_DESC_INPUT" | tr '\n' ' ' | cut -c1-100)

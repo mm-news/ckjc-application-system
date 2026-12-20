@@ -16,6 +16,12 @@ const ALLOWED_LINK_DOMAINS = [
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 
+const LOCK_TIMEOUT_MS = 30000; // 等待 Script Lock 的上限（30 秒）
+
+// 聲請收件表格中要轉為智慧方塊的欄位（1-indexed）
+const EMAIL_COLUMN = 11;            // K: 電子郵件
+const APPLICATION_LINK_COLUMN = 12; // L: 聲請狀連結
+
 const DANGEROUS_PATTERN = /\.(exe|bat|cmd|sh|js|vbs|ps1|scr|jar|msi|com|dll|apk|html?)(\.|$)/i;
 
 /**
@@ -42,7 +48,7 @@ function getReign(date) {
     } else {
         reign = date.getFullYear() - 1945;
     }
-    if (date.getMonth() > 6 || date.getMonth() == 0) {
+    if (date.getMonth() > 6 || date.getMonth() === 0) {
         // aug ~ jan
         return `${reign}1`.padStart(4, "0");
     }
@@ -55,6 +61,7 @@ function getCurrentReign() {
 
 /**
  * 產生聲請編號
+ * 會讀寫 Script Properties 中的計數器，呼叫端須先取得 Script Lock（見 insertNewRow）
  * @param {string} applicationType "resolution" | "charter" | "lawsuit"
  * @returns {string} Case ID
  */
@@ -63,7 +70,7 @@ function generateCaseID(applicationType) {
     const REIGN = getCurrentReign();
     const SAVED_REIGN = PROP.getProperty("COUNTER_REIGN");
 
-    let propertyName = null;
+    let propertyName;
 
     switch (applicationType) {
         case "resolution":
@@ -116,7 +123,9 @@ function getApplicationTypeTranslation(applicationType) {
  * @returns {string} 已 escape 且換行轉為 <br> 的 HTML 字串
  */
 function nl2br(text) {
-    if (!text) return "";
+    if (!text) {
+        return "";
+    }
     return text
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
@@ -127,7 +136,7 @@ function nl2br(text) {
 }
 
 function getDataUri(fileId) {
-    Logger.log('fileId: %s', fileId);
+    Logger.log("fileId: %s", fileId);
     const file = DriveApp.getFileById(fileId);
     const blob = file.getBlob();
     const base64Data = Utilities.base64Encode(blob.getBytes());
@@ -147,6 +156,7 @@ function validateFile(fileName, mimeType, base64Data) {
     }
 
     // 2. 雙重副檔名 / 危險字元檢查
+    // eslint-disable-next-line no-control-regex -- 刻意排除控制字元
     if (DANGEROUS_PATTERN.test(fileName) || /[\\/<>:"|?*\x00-\x1f]/.test(fileName)) {
         throw new Error("檔案名稱包含不允許的字元或副檔名");
     }
@@ -288,7 +298,7 @@ function resolveDriveItemFromUrl(url) {
             return { type: "folder", item: item };
         } catch (e) {
             console.warn("Invalid folder URL:", url, e);
-            throw new Error("無法存取此資料夾，請確認共用設定為「知道連結的人皆可檢視」");
+            throw new Error("無法存取此資料夾，請確認共用設定為「知道連結的人皆可檢視」", { cause: e });
         }
     }
 
@@ -301,7 +311,7 @@ function resolveDriveItemFromUrl(url) {
             return { type: "file", item: item };
         } catch (e) {
             console.warn("Invalid file URL:", url, e);
-            throw new Error("無法存取此檔案，請確認共用設定為「知道連結的人皆可檢視」");
+            throw new Error("無法存取此檔案，請確認共用設定為「知道連結的人皆可檢視」", { cause: e });
         }
     }
 
@@ -314,14 +324,14 @@ function resolveDriveItemFromUrl(url) {
                 ? DriveApp.getFileByIdAndResourceKey(id, resourceKey)
                 : DriveApp.getFileById(id);
             return { type: "file", item: item };
-        } catch (e) {
+        } catch {
             try {
                 const item = resourceKey
                     ? DriveApp.getFolderByIdAndResourceKey(id, resourceKey)
                     : DriveApp.getFolderById(id);
                 return { type: "folder", item: item };
-            } catch (e2) {
-                throw new Error("無法辨識此連結對應的檔案或資料夾");
+            } catch (e) {
+                throw new Error("無法辨識此連結對應的檔案或資料夾", { cause: e });
             }
         }
     }
@@ -354,6 +364,7 @@ function sanitizeSpreadsheetInput(input) {
 
 /**
  * 將新的聲請資料新增至 Google 試算表中
+ * 以 Script Lock 保護「產生案號 → 寫入試算表」整段流程，避免同時送件時案號重複或互相覆寫同一列
  * @param {string} applicationType 聲請類別（'resolution' | 'charter' | 'lawsuit'）
  * @param {string} subject 聲請標的
  * @param {string} detail 聲請人所持立場
@@ -363,38 +374,112 @@ function sanitizeSpreadsheetInput(input) {
  */
 function insertNewRow(applicationType, subject, detail, applicant, application_link) {
     const storageSpreadsheetId = PropertiesService.getScriptProperties().getProperty("STORAGE_SPREADSHEET_ID");
-    if (!storageSpreadsheetId) throw new Error("Missing script property: STORAGE_SPREADSHEET_ID");
-    const SHEET = SpreadsheetApp.openById(storageSpreadsheetId).getSheetByName("聲請收件表格");
-    if (!SHEET) throw new Error("Sheet not found: 聲請收件表格");
-    let caseId = generateCaseID(applicationType);
-    const newRow = [
-        caseId,
-        new Date(),
-        getApplicationTypeTranslation(applicationType),
-        sanitizeSpreadsheetInput(subject),
-        sanitizeSpreadsheetInput(detail),
-        sanitizeSpreadsheetInput(applicant.jobTitle),
-        sanitizeSpreadsheetInput(applicant.name),
-        !!applicant.hideName,
-        sanitizeSpreadsheetInput(applicant.classId),
-        sanitizeSpreadsheetInput(applicant.studentId),
-        sanitizeSpreadsheetInput(applicant.email),
-        sanitizeSpreadsheetInput(application_link)
-    ];
-
-    const columnA = SHEET.getRange("A:A").getValues();
-    let lastActualRow = 0;
-
-    for (let i = columnA.length - 1; i >= 0; i--) {
-        if (columnA[i][0] !== "") {
-            lastActualRow = i + 1;
-            break;
-        }
+    if (!storageSpreadsheetId) {
+        throw new Error("Missing script property: STORAGE_SPREADSHEET_ID");
+    }
+    const SPREADSHEET = SpreadsheetApp.openById(storageSpreadsheetId);
+    const SHEET = SPREADSHEET.getSheetByName("聲請收件表格");
+    if (!SHEET) {
+        throw new Error("Sheet not found: 聲請收件表格");
     }
 
-    SHEET.getRange(lastActualRow + 1, 1, 1, newRow.length).setValues([newRow]);
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(LOCK_TIMEOUT_MS)) {
+        throw new Error("系統忙碌，請稍後再試");
+    }
 
-    return [`${getApplicationTypeTranslation(applicationType)}線上聲請（${getCurrentReign()}）`, caseId];
+    try {
+        const caseId = generateCaseID(applicationType);
+        const newRow = [
+            caseId,                                          // A: 案號
+            new Date(),                                      // B: 收件時間
+            getApplicationTypeTranslation(applicationType),  // C: 聲請類別
+            sanitizeSpreadsheetInput(subject),               // D: 聲請標的
+            sanitizeSpreadsheetInput(detail),                // E: 聲請人所持立場
+            sanitizeSpreadsheetInput(applicant.jobTitle),    // F: 職稱
+            sanitizeSpreadsheetInput(applicant.name),        // G: 姓名
+            !!applicant.hideName,                            // H: 隱匿姓名
+            sanitizeSpreadsheetInput(applicant.classId),     // I: 班級
+            sanitizeSpreadsheetInput(applicant.studentId),   // J: 學號
+            sanitizeSpreadsheetInput(applicant.email),       // K: 電子郵件（將嘗試轉換為使用者智慧方塊）
+            sanitizeSpreadsheetInput(application_link)       // L: 聲請狀連結（將嘗試轉換為 Google 雲端硬碟智慧方塊）
+        ];
+
+        const columnA = SHEET.getRange("A:A").getValues();
+        let lastActualRow = 0;
+
+        for (let i = columnA.length - 1; i >= 0; i--) {
+            if (columnA[i][0] !== "") {
+                lastActualRow = i + 1;
+                break;
+            }
+        }
+
+        const targetRow = lastActualRow + 1;
+        SHEET.getRange(targetRow, 1, 1, newRow.length).setValues([newRow]);
+        // 先送出暫存的寫入，避免之後的 Sheets API 智慧方塊被原始連結覆蓋，也讓下一個取得鎖的執行看到這一列
+        SpreadsheetApp.flush();
+
+        const spreadsheetId = SPREADSHEET.getId();
+        const sheetId = SHEET.getSheetId();
+        // 兩個智慧方塊分開送出：batchUpdate 為全有或全無，避免其中一個失敗連帶另一個也無法轉換
+        if (applicant.email) {
+            insertSmartChip(spreadsheetId, sheetId, targetRow, EMAIL_COLUMN,
+                { personProperties: { email: applicant.email, displayFormat: "EMAIL" } }, "使用者");
+        }
+        if (application_link) {
+            insertSmartChip(spreadsheetId, sheetId, targetRow, APPLICATION_LINK_COLUMN,
+                { richLinkProperties: { uri: application_link } }, "Drive 檔案");
+        }
+
+        return [`${getApplicationTypeTranslation(applicationType)}線上聲請（${getCurrentReign()}）`, caseId];
+    } finally {
+        lock.releaseLock();
+    }
+}
+
+/**
+ * 以 Google Sheets API（v4 batchUpdate chipRuns）將儲存格轉為智慧方塊
+ * 若 Sheets 進階服務未啟用或 API 發生錯誤，保留原先寫入的值作為安全降級
+ * @param {string} spreadsheetId 試算表 ID
+ * @param {number} sheetId 工作表 ID
+ * @param {number} row 儲存格列號（1-indexed）
+ * @param {number} column 儲存格欄號（1-indexed）
+ * @param {Object} chip Sheets API 的 Chip 物件，如 { personProperties: {...} } 或 { richLinkProperties: {...} }
+ * @param {string} label 記錄錯誤時使用的智慧方塊名稱
+ */
+function insertSmartChip(spreadsheetId, sheetId, row, column, chip, label) {
+    try {
+        if (typeof Sheets === "undefined" || !Sheets.Spreadsheets) {
+            return;
+        }
+
+        Sheets.Spreadsheets.batchUpdate({
+            requests: [{
+                updateCells: {
+                    rows: [{
+                        values: [{
+                            userEnteredValue: { stringValue: "@" },
+                            chipRuns: [{
+                                startIndex: 0,
+                                chip: chip
+                            }]
+                        }]
+                    }],
+                    range: {
+                        sheetId: sheetId,
+                        startRowIndex: row - 1,
+                        endRowIndex: row,
+                        startColumnIndex: column - 1,
+                        endColumnIndex: column
+                    },
+                    fields: "userEnteredValue,chipRuns"
+                }
+            }]
+        }, spreadsheetId);
+    } catch (chipError) {
+        console.warn(`${label}智慧方塊轉換失敗，已保留原始內容:`, chipError);
+    }
 }
 
 /**
