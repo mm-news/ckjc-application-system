@@ -22,6 +22,8 @@ The project is deployed as a **Google Apps Script Web App**. It uses the followi
 | --- | --- |
 | `HtmlService` | Serves the front-end web interface |
 | `SpreadsheetApp` | Records incoming applications |
+| `Sheets` (Advanced Service, v4) | Turns the application document link into a Google Drive smart chip |
+| `LockService` | Serialises case ID generation and spreadsheet writes across concurrent submissions |
 | `GmailApp` | Sends notification emails to applicants and the committee |
 | `DriveApp` | Accepts and stores uploaded application documents |
 | `PropertiesService` | Stores configuration (email addresses, spreadsheet ID, dev flag, case counters) |
@@ -69,10 +71,29 @@ clasp open
 
 Deploy as a web app from the Apps Script editor or via `clasp deploy`.
 
+The Sheets API v4 advanced service is declared in `appsscript.json`. If it is unavailable, the plain link is kept in the spreadsheet instead of a smart chip.
+
+Run ESLint locally before pushing:
+
+```bash
+npm ci
+npx eslint .
+```
+
+### GitHub Actions
+
+| Workflow | Trigger | Action |
+| --- | --- | --- |
+| `deploy.yml` | Push to `main` | `clasp push` and redeploy the production deployment (`PROD_ID`) |
+| `deploy-dev.yml` | A pull request labelled `needs testing` (on labelling and on every new push) | `clasp push` and redeploy the dev deployment (`DEV_ID`) with the PR title as description |
+| `eslint.yml` | Pull requests to and pushes on `main` | Run ESLint |
+
+Required repository secrets: `CLASPRC_JSON`, `CLASP_JSON`, `PROD_ID`, `DEV_CLASPRC_JSON`, `DEV_CLASP_JSON`, `DEV_ID`. Dev deployments only run for pull requests from branches of this repository, not forks.
+
 ## Branches
 
 - `main` — production branch
-- A [separate dev deployment](https://script.google.com/macros/s/AKfycbzYxZYG2xvMxWb3ZlIFS9RmLvAFN_-yRGibR450BRXQwSUGBbPx6-F_wbT1HZMDsRr4/exec) is available for testing without sending emails to the committee address
+- To test a pull request, add the `needs testing` label; it is deployed to the [separate dev deployment](https://script.google.com/macros/s/AKfycbzYxZYG2xvMxWb3ZlIFS9RmLvAFN_-yRGibR450BRXQwSUGBbPx6-F_wbT1HZMDsRr4/exec) for testing without sending emails to the committee address
 
 ## AI Usage Declaration
 
