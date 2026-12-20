@@ -205,15 +205,22 @@
             聲請書附件
           </label>
           <!-- 上傳方式切換 -->
-          <div class="btn-group-sm mb-3" role="group" aria-label="上傳方式選擇">
-            <input type="radio" class="btn-check" name="submissionMode" id="mode-file" value="file" checked>
-            <label class="btn btn-outline-secondary" for="mode-file">
-              <i class="bi bi-upload me-1"></i>上傳檔案
-            </label>
-            <input type="radio" class="btn-check" name="submissionMode" id="mode-link" value="link">
-            <label class="btn btn-outline-secondary" for="mode-link">
-              <i class="bi bi-link-45deg me-1"></i>提供共用連結
-            </label>
+          <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+            <a class="btn btn-sm btn-outline-secondary"
+              href="https://drive.google.com/drive/folders/1zgb20Z4MBGHwAzzd0SCap9kIq67Ifu-a?usp=sharing"
+              target="_blank" rel="noopener noreferrer">
+              <i class="bi bi-file-earmark-text me-1" aria-hidden="true"></i>下載聲請狀範本
+            </a>
+            <div class="btn-group-sm" role="group" aria-label="上傳方式選擇">
+              <input type="radio" class="btn-check" name="submissionMode" id="mode-file" value="file" checked>
+              <label class="btn btn-outline-secondary" for="mode-file">
+                <i class="bi bi-upload me-1"></i>上傳檔案
+              </label>
+              <input type="radio" class="btn-check" name="submissionMode" id="mode-link" value="link">
+              <label class="btn btn-outline-secondary" for="mode-link">
+                <i class="bi bi-link-45deg me-1"></i>提供共用連結
+              </label>
+            </div>
           </div>
           <div id="upload-area-wrapper">
             <div class="upload-area" id="upload-area" role="button" tabindex="0" aria-label="點擊或拖曳上傳聲請狀檔案">
